@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS 租约簿 (
   世代 INTEGER NOT NULL DEFAULT 1,
   态 TEXT NOT NULL DEFAULT '有效',
   开时 TEXT NOT NULL,
-  释时 TEXT NOT NULL DEFAULT ''
+  释时 TEXT NOT NULL DEFAULT '',
+  关票 TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS 会话廊 (
   会话号 TEXT PRIMARY KEY,
@@ -60,7 +61,8 @@ CREATE TABLE IF NOT EXISTS 会话廊 (
   态 TEXT NOT NULL DEFAULT '关',
   幂等键 TEXT NOT NULL DEFAULT '',
   开时 TEXT NOT NULL DEFAULT '',
-  关时 TEXT NOT NULL DEFAULT ''
+  关时 TEXT NOT NULL DEFAULT '',
+  关票 TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS 冲突账 (
   冲突号 TEXT PRIMARY KEY,
@@ -72,6 +74,11 @@ CREATE TABLE IF NOT EXISTS 冲突账 (
 );
 """
     )
+    # 旧库迁移：关票列是同票关齐的可核凭证，缺列即补
+    for 表, 列 in (("租约簿", "关票"), ("会话廊", "关票")):
+        已有 = {r["name"] for r in c.execute(f"PRAGMA table_info({表})").fetchall()}
+        if 列 not in 已有:
+            c.execute(f"ALTER TABLE {表} ADD COLUMN {列} TEXT NOT NULL DEFAULT ''")
 
 
 def 演示复位(c) -> dict:
@@ -173,30 +180,10 @@ def 开会话(c, 外设号: str, 幂等键: str = "") -> dict:
 
 
 def 关会话(c, 会话号: str) -> dict:
-    s = c.execute("SELECT * FROM 会话廊 WHERE 会话号=?", (会话号,)).fetchone()
-    if not s:
-        raise 闩异常("会话不存在")
-    if s["态"] != "开":
-        raise 闩异常("会话未开")
-    ts = 现在()
-    租约号 = s["租约号"]
-    c.execute(
-        "UPDATE 会话廊 SET 态=?, 关时=? WHERE 会话号=?",
-        ("关", ts, 会话号),
-    )
-    if 租约号:
-        c.execute(
-            "UPDATE 租约簿 SET 态=?, 释时=? WHERE 租约号=?",
-            ("已释", ts, 租约号),
-        )
-        bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (s["总线键"],)).fetchone()
-        if bus and bus["持有租约"] == 租约号:
-            c.execute(
-                "UPDATE 总线台 SET 占用态=?, 持有租约=?, 更新时=? WHERE 总线键=?",
-                ("空闲", "", ts, s["总线键"]),
-            )
-    c.commit()
-    return {"会话号": 会话号, "态": "关", "释租约": 租约号}
+    # 关齐面全局唯一入口：同票关齐臂，关与释同笔，失败回滚到开水位
+    from app.modules.会话关释同票 import 同票关齐
+
+    return 同票关齐(c, 会话号)
 
 
 def 演示占线(c) -> dict:
@@ -205,6 +192,9 @@ def 演示占线(c) -> dict:
 
 
 def 核证(c) -> dict:
+    from app.modules.半截关释撕裂 import 扫缺口
+    from app.modules.会话关释同票 import 错码_半截关释
+
     占用 = [
         dict(r)
         for r in c.execute("SELECT * FROM 总线台 WHERE 占用态='占用'").fetchall()
@@ -218,34 +208,58 @@ def 核证(c) -> dict:
         for r in c.execute("SELECT * FROM 租约簿 WHERE 态='有效'").fetchall()
     ]
     问题 = []
+
+    # 关齐面：半截关释缺口扫描，错码固定为“半截关释”
+    缺口 = 扫缺口(c)
+    for g in 缺口:
+        问题.append(
+            f"{g['错码']}：{g['缺口型']}"
+            f"（会话{g['会话号'] or '-'} / 租约{g['租约号'] or '-'} / 总线{g['总线键'] or '-'}）"
+        )
+
+    # 原三方同票漂移检查（缺口扫描之外的键值一致性）
     租映射 = {r["租约号"]: r for r in 租}
     开会话映射 = {r["会话号"]: r for r in 开}
     for b in 占用:
-        租约号 = b["持有租约"]
-        if not 租约号 or 租约号 not in 租映射:
-            问题.append(f"总线{b['总线键']}占用但无有效租约")
-            continue
-        t = 租映射[租约号]
-        if t["总线键"] != b["总线键"]:
-            问题.append(f"租约{租约号}总线键漂移")
-        if t["持有会话"] not in 开会话映射:
-            问题.append(f"租约{租约号}持有会话未开")
-        else:
+        t = 租映射.get(b["持有租约"])
+        if t and t["总线键"] != b["总线键"]:
+            问题.append(f"租约{b['持有租约']}总线键漂移")
+        if t and t["持有会话"] in 开会话映射:
             s = 开会话映射[t["持有会话"]]
-            if s["租约号"] != 租约号:
+            if s["租约号"] != b["持有租约"]:
                 问题.append(f"会话{s['会话号']}租约号不一致")
             if s["总线键"] != b["总线键"]:
                 问题.append(f"会话{s['会话号']}总线键不一致")
-    for s in 开:
-        if not s["租约号"] or s["租约号"] not in 租映射:
-            问题.append(f"开会话{s['会话号']}无有效租约")
-    for t in 租:
-        bus = c.execute("SELECT * FROM 总线台 WHERE 总线键=?", (t["总线键"],)).fetchone()
-        if not bus or bus["占用态"] != "占用" or bus["持有租约"] != t["租约号"]:
-            问题.append(f"有效租约{t['租约号']}未反映在总线占用")
+
+    # 按会话号交回四态：会话态、租约态、占用态、核对位
+    总线映射 = {r["总线键"]: r for r in c.execute("SELECT * FROM 总线台").fetchall()}
+    全租约 = {r["租约号"]: r for r in c.execute("SELECT * FROM 租约簿").fetchall()}
+    会话核证 = []
+    for s in c.execute("SELECT * FROM 会话廊 ORDER BY 开时 DESC, 会话号").fetchall():
+        t = 全租约.get(s["租约号"]) if s["租约号"] else None
+        b = 总线映射.get(s["总线键"])
+        本会话缺口 = [
+            g for g in 缺口 if g["会话号"] == s["会话号"]
+            or (t and g["租约号"] == t["租约号"])
+            or g["总线键"] == s["总线键"]
+        ]
+        会话核证.append({
+            "会话号": s["会话号"],
+            "会话态": s["态"],
+            "租约态": t["态"] if t else "无租约",
+            "占用态": b["占用态"] if b else "无总线",
+            "关票": s["关票"],
+            "核对位": len(本会话缺口) == 0,
+            "缺口": 本会话缺口,
+        })
+
     return {
+        # 无齐套证不得维持已关绿：任一缺口即整拒，核对位灭灯
         "核对位": len(问题) == 0,
         "问题": 问题,
+        "错码": 错码_半截关释 if 缺口 else "",
+        "缺口": 缺口,
+        "会话核证": 会话核证,
         "占用总线数": len(占用),
         "开会话数": len(开),
         "有效租约数": len(租),

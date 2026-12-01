@@ -308,3 +308,27 @@ button.主钮:hover { filter: brightness(1.05); }
   .导内 { padding: 0 0.6rem; }
   .横导 a { padding: 0.75rem 0.7rem 0.65rem; font-size: 0.88rem; }
 }
+
+/* 关齐面：关态与占用分列着色，半截缺口整行判红 */
+.态丸 {
+  display: inline-block;
+  padding: 0.12rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+.态丸.绿 { color: var(--ok); border-color: var(--ok); background: rgba(47, 107, 79, 0.08); }
+.态丸.红 { color: var(--bad); border-color: var(--bad); background: rgba(200, 16, 46, 0.08); }
+.态丸.灰 { color: var(--mute); border-color: var(--line); background: rgba(106, 98, 88, 0.08); }
+tr.残行 td { background: rgba(200, 16, 46, 0.07); }
+.夹具带 {
+  margin: 1rem 0;
+  padding: 0.85rem 1rem;
+  border: 1px dashed var(--warn);
+  border-radius: 10px;
+  background: rgba(184, 106, 26, 0.06);
+}
+.夹具带 h3 { margin: 0 0 0.5rem; font-size: 0.95rem; color: var(--warn); }
+.夹具带 .行 { flex-wrap: wrap; gap: 0.5rem; }
+.缺口列 { color: var(--bad); font-weight: 700; }

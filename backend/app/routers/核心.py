@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.db import 连接
-from app.modules import 总线外设闩
+from app.modules import 总线外设闩, 会话关释同票, 半截关释撕裂
 
 api = APIRouter()
 
@@ -137,5 +137,66 @@ def 总线验():
     c = 连接()
     try:
         return 总线外设闩.核证(c)
+    finally:
+        c.close()
+
+
+@api.get("/总线验/会话/{sid}")
+def 会话核证(sid: str):
+    """按会话号交回会话态、租约态、占用态、核对位。"""
+    c = 连接()
+    try:
+        v = 总线外设闩.核证(c)
+        hit = next((r for r in v["会话核证"] if r["会话号"] == sid), None)
+        if hit is None:
+            raise HTTPException(404, "会话不存在")
+        return hit
+    finally:
+        c.close()
+
+
+class 砍半入(BaseModel):
+    开: bool
+
+
+@api.post("/夹具/关提交砍半")
+def 关提交砍半(body: 砍半入):
+    """关齐同票夹专用：置位后下一次关会话在提交前砍断，验回滚。"""
+    会话关释同票.置关提交砍半(body.开)
+    return {"关提交砍半": body.开}
+
+
+@api.post("/夹具/涂证/关已落释未落")
+def 涂证关已落释未落(body: 关会话入):
+    """半截关缺口夹：会话关臂单落，租约仍有效、占用仍亮。"""
+    c = 连接()
+    try:
+        return 半截关释撕裂.涂证_关已落释未落(c, body.会话号)
+    except 总线外设闩.闩异常 as e:
+        raise HTTPException(409, str(e)) from e
+    finally:
+        c.close()
+
+
+@api.post("/夹具/涂证/释已落关未交")
+def 涂证释已落关未交(body: 关会话入):
+    """半截关缺口夹：租约释臂单落，会话拉起仍开。"""
+    c = 连接()
+    try:
+        return 半截关释撕裂.涂证_释已落关未交(c, body.会话号)
+    except 总线外设闩.闩异常 as e:
+        raise HTTPException(409, str(e)) from e
+    finally:
+        c.close()
+
+
+@api.post("/夹具/涂证/退占臂缺失")
+def 涂证退占臂缺失(body: 关会话入):
+    """半截关缺口夹：关释两臂齐但总线占用未退。"""
+    c = 连接()
+    try:
+        return 半截关释撕裂.涂证_退占臂缺失(c, body.会话号)
+    except 总线外设闩.闩异常 as e:
+        raise HTTPException(409, str(e)) from e
     finally:
         c.close()

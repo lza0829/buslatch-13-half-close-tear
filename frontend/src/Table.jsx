@@ -1,6 +1,6 @@
 import React from "react";
 
-export default function Table({ rows, cols }) {
+export default function Table({ rows, cols, 行类 }) {
   if (!rows?.length) return <p className="空">暂无行</p>;
   const keys = cols || Object.keys(rows[0]);
   return (
@@ -11,7 +11,9 @@ export default function Table({ rows, cols }) {
         </thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={i}>{keys.map((k) => <td key={k}>{String(r[k] ?? "")}</td>)}</tr>
+            <tr key={i} className={行类 ? 行类(r) || "" : ""}>
+              {keys.map((k) => <td key={k}>{String(r[k] ?? "")}</td>)}
+            </tr>
           ))}
         </tbody>
       </table>
